@@ -6,6 +6,8 @@ working directory di avvio, impedendo traversal e symlink verso l'esterno.
 
 from __future__ import annotations
 
+import ast
+import json
 from pathlib import Path
 from typing import Any
 
@@ -36,11 +38,44 @@ def safe_workspace_path(relative_path: str, *, allow_missing: bool = True) -> Pa
     return candidate
 
 
-def _args(arguments: dict[str, Any]) -> list[str]:
+def coerce_args(arguments: dict[str, Any]) -> list[str]:
+    """Estrae 'args' come lista di stringhe.
+
+    I modelli piccoli in fallback locale spesso passano 'args' come stringa
+    JSON ('["file.py", "contenuto"]') invece che come vera lista: in quel
+    caso la stringa viene decodificata. Una stringa semplice (non JSON)
+    diventa una lista di un solo elemento (es. un percorso per file_read).
+    """
     args = arguments.get("args", [])
+    if isinstance(args, str):
+        stripped = args.strip()
+        decoded: Any = None
+        if stripped.startswith("["):
+            try:
+                decoded = json.loads(stripped)
+            except json.JSONDecodeError:
+                # Alcuni modelli scrivono una lista Python (es. con stringhe
+                # tra triple virgolette) invece che JSON valido.
+                try:
+                    decoded = ast.literal_eval(stripped)
+                except (ValueError, SyntaxError, MemoryError, RecursionError):
+                    decoded = None
+        args = decoded if isinstance(decoded, list) else ([args] if args else [])
     if not isinstance(args, list):
         raise ValueError("args deve essere una lista.")
     return [str(x) for x in args]
+
+
+_args = coerce_args
+
+
+def _unescape_flat_content(content: str) -> str:
+    """Se il contenuto non ha newline reali ma contiene sequenze '\\n'
+    letterali, il modello ha fatto doppio escape: le si riconverte, cosi'
+    il file non finisce scritto tutto su una riga."""
+    if "\n" in content or "\\n" not in content:
+        return content
+    return content.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
 
 
 async def write_file(arguments: dict[str, Any]) -> tuple[str, bool]:
@@ -48,7 +83,7 @@ async def write_file(arguments: dict[str, Any]) -> tuple[str, bool]:
     if len(args) < 2:
         return "Servono 2 argomenti: percorso_relativo, contenuto[, append]", True
     path = safe_workspace_path(args[0])
-    content = args[1]
+    content = _unescape_flat_content(args[1])
     append = len(args) > 2 and args[2].lower() in {"1", "true", "yes", "append"}
     data = content.encode("utf-8")
     if len(data) > MAX_FILE_WRITE_BYTES:

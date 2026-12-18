@@ -12,18 +12,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from ..tools.file import WORKSPACE_ROOT, safe_workspace_path
+from ..tools.file import WORKSPACE_ROOT, coerce_args, safe_workspace_path
 from ..tools.registry import ToolDefinition
 
 EXTERNAL_TOOL_TIMEOUT_SECONDS = 300.0
 MAX_OUTPUT_BYTES = 256 * 1024
 
 
-def _args(arguments: dict[str, Any]) -> list[str]:
-    args = arguments.get("args", [])
-    if not isinstance(args, list):
-        raise ValueError("args deve essere una lista.")
-    return [str(x) for x in args]
+_args = coerce_args
 
 
 def _validate_args(args: list[str]) -> None:

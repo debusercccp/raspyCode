@@ -548,6 +548,36 @@ class LLMGatewayService:
         )
         return True
 
+    _CREATE_WORDS = (
+        "script", "file", "salva", "salvare", "crea", "creare", "scrivi",
+        "scrivere", "fammi", "fai", "gioco", "giochino", "game", "programma",
+        "codice", "code",
+    )
+
+    _CONTINUE_NUDGE = (
+        "Non hai incluso il codice. Chiama ora il tool file_write con "
+        'args = ["nome_file.py", "<codice completo>"] (una lista JSON di '
+        "stringhe), senza altre spiegazioni."
+    )
+
+    @classmethod
+    def _is_create_request(cls, user_request: str) -> bool:
+        request = user_request.lower()
+        return any(word in request for word in cls._CREATE_WORDS)
+
+    @classmethod
+    def _looks_like_stalled_answer(cls, user_request: str, assistant_content: str) -> bool:
+        """Il modello annuncia il codice ("Ecco il codice ... :") e poi chiude
+        il turno senza blocco di codice ne' tool call. Succede con i modelli
+        piccoli quando una tool call malformata viene scartata da Ollama o
+        quando il modello si ferma dopo la frase introduttiva."""
+        if not cls._is_create_request(user_request):
+            return False
+        if cls._pick_code_block(assistant_content) is not None:
+            return False
+        text = assistant_content.strip()
+        return not text or text.rstrip("*").rstrip().endswith(":")
+
     async def _auto_save_script(self, user_request: str, assistant_content: str, tool_calls: list[dict[str, Any]]) -> None:
         """Fallback: salva automaticamente uno script/gioco anche se il modello
         non usa file_write.
@@ -559,12 +589,7 @@ class LLMGatewayService:
         (non il primo) per evitare di salvare un fence di sole istruzioni di
         installazione al posto del programma vero.
         """
-        request = user_request.lower()
-        script_words = (
-            "script", "file", "salva", "salvare", "crea", "creare", "scrivi",
-            "scrivere", "fammi", "gioco", "giochino", "game", "programma",
-        )
-        if not any(word in request for word in script_words):
+        if not self._is_create_request(user_request):
             return
         if any(
             isinstance(call, dict)
@@ -609,6 +634,8 @@ class LLMGatewayService:
 
     async def _converse(self) -> None:
         await self._bus.publish(StatusEvent(text="Interrogazione modello...", level="info"))
+        nudged = False
+        tools_used = False
 
         while True:
             payload = {
@@ -658,16 +685,38 @@ class LLMGatewayService:
 
             if not tool_calls:
                 user_request = next(
-                    (m.get("content", "") for m in reversed(self.history) if m.get("role") == "user"),
+                    (
+                        m.get("content", "")
+                        for m in reversed(self.history)
+                        if m.get("role") == "user" and m.get("content") != self._CONTINUE_NUDGE
+                    ),
                     "",
                 )
                 handled = await self._maybe_dispatch_pseudo_tool_call(assistant_content)
+                if (
+                    not handled
+                    and not nudged
+                    and not tools_used
+                    and self._looks_like_stalled_answer(user_request, assistant_content)
+                ):
+                    # Una sola ripresa automatica: il modello ha annunciato il
+                    # codice ma non l'ha prodotto. Lo si invita a chiamare
+                    # file_write invece di lasciare la risposta a meta'.
+                    nudged = True
+                    self.history.append({"role": "assistant", "content": assistant_content})
+                    self.history.append({"role": "user", "content": self._CONTINUE_NUDGE})
+                    self._save_session()
+                    await self._bus.publish(
+                        StatusEvent(text="Risposta senza codice: chiedo al modello di continuare...", level="info")
+                    )
+                    continue
                 if not handled:
                     await self._auto_save_script(user_request, assistant_content, tool_calls)
                 self.history.append({"role": "assistant", "content": assistant_content})
                 self._save_session()
                 return
 
+            tools_used = True
             self.history.append(
                 {"role": "assistant", "content": assistant_content, "tool_calls": tool_calls}
             )
