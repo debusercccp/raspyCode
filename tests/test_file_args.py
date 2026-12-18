@@ -35,3 +35,13 @@ def test_unescape_flat_content_leaves_multiline_code_alone():
 def test_coerce_args_accepts_python_literal_list():
     raw = '["car.py", """import os\nprint(1)\n"""]'
     assert coerce_args({"args": raw}) == ["car.py", "import os\nprint(1)\n"]
+
+
+def test_coerce_args_splits_unparseable_triple_quoted_list():
+    # Docstring con triple virgolette dentro una stringa a triple virgolette
+    # e ')' finale: ne' JSON ne' ast.literal_eval riescono a decodificarla.
+    raw = '["gioco.py", """#!/usr/bin/env python3\n"""Doc"""\nprint(\\"ok\\")\n"""])'
+    assert coerce_args({"args": raw}) == [
+        "gioco.py",
+        '#!/usr/bin/env python3\n"""Doc"""\nprint("ok")\n',
+    ]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +60,7 @@ def coerce_args(arguments: dict[str, Any]) -> list[str]:
                 try:
                     decoded = ast.literal_eval(stripped)
                 except (ValueError, SyntaxError, MemoryError, RecursionError):
-                    decoded = None
+                    decoded = _split_broken_list(stripped)
         args = decoded if isinstance(decoded, list) else ([args] if args else [])
     if not isinstance(args, list):
         raise ValueError("args deve essere una lista.")
@@ -67,6 +68,27 @@ def coerce_args(arguments: dict[str, Any]) -> list[str]:
 
 
 _args = coerce_args
+
+_BROKEN_LIST_RE = re.compile(
+    r"""^\[\s*(["'])([^"'\n]+\.[A-Za-z0-9]+)\1\s*,\s*(.*?)\s*\]\s*\)?\s*;?$""", re.DOTALL
+)
+_QUOTE_RE = re.compile(r"""^(\"\"\"|'\'\'|"|')(.*)\1$""", re.DOTALL)
+
+
+def _split_broken_list(text: str) -> list[str] | None:
+    """Ultima spiaggia per una lista ["file.py", <codice tra triple virgolette>] non decodificabile
+    (es. docstring con triple virgolette dentro una stringa a triple
+    virgolette): si separa a mano il percorso dal contenuto, si tolgono le
+    virgolette esterne e si annullano gli escape \\" e \\\\."""
+    match = _BROKEN_LIST_RE.match(text)
+    if match is None:
+        return None
+    path, content = match.group(2), match.group(3)
+    quoted = _QUOTE_RE.match(content)
+    if quoted is not None:
+        content = quoted.group(2)
+    content = re.sub(r'\\(["\\])', r"\1", content)
+    return [path, content.strip("\n") + "\n"]
 
 
 def _unescape_flat_content(content: str) -> str:
