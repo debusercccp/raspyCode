@@ -9,6 +9,7 @@ __pycache__/
 # =========================
 # Ambienti Virtuali
 # =========================
+uv.lock
 .venv/
 venv/
 env/
