@@ -2,6 +2,11 @@
 
 import asyncio
 
+# In WSL2 il driver NVIDIA di Windows espone nvidia-smi in questa cartella,
+# che di norma non e' nel PATH: senza questo fallback una GPU funzionante
+# verrebbe riportata come CPU_ONLY.
+WSL_NVIDIA_SMI = "/usr/lib/wsl/lib/nvidia-smi"
+
 # Timeout per ogni probe di binario: rocm-smi/nvidia-smi non dovrebbero mai
 # pendere, ma se lo fanno (driver rotto, hardware in stato anomalo) non deve
 # bloccare l'avvio dell'intera app.
@@ -14,6 +19,8 @@ class HardwareDetectionService:
         if await HardwareDetectionService._check("rocm-smi"):
             return "GPU_AMD_ROCm"
         if await HardwareDetectionService._check("nvidia-smi"):
+            return "GPU_NVIDIA_CUDA"
+        if await HardwareDetectionService._check(WSL_NVIDIA_SMI):
             return "GPU_NVIDIA_CUDA"
         return "CPU_ONLY"
 

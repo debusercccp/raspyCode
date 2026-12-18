@@ -10,6 +10,7 @@ quest'ultimo.
 """
 import asyncio
 import json
+import os
 import re
 import uuid
 from typing import Any
@@ -47,7 +48,36 @@ SYSTEM_PROMPT = (
 # e' raggiungibile.
 LOCAL_OLLAMA_HOST = "127.0.0.1"
 LOCAL_OLLAMA_PORT = 11434
-OLLAMA_HTTP_TIMEOUT = httpx.Timeout(30.0, connect=10.0, read=120.0, write=30.0, pool=10.0)
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+# Timeout di lettura dello stream Ollama. Su CPU (o sul Pi) il solo prompt
+# con gli schemi dei tool (~3k token) puo' richiedere ben piu' di 2 minuti
+# prima del primo token: 120s causava errori su hardware lento.
+OLLAMA_READ_TIMEOUT_SECONDS = _env_float("RASPY_OLLAMA_TIMEOUT", 900.0)
+OLLAMA_HTTP_TIMEOUT = httpx.Timeout(
+    30.0, connect=10.0, read=OLLAMA_READ_TIMEOUT_SECONDS, write=30.0, pool=10.0
+)
+# Finestra di contesto richiesta a Ollama. Il default di Ollama (4096) lascia
+# ~1k token liberi dopo system prompt + schemi dei tool, e il modello finisce
+# troncato (truncated=1) al primo ragionamento o risultato di tool.
+OLLAMA_NUM_CTX = _env_int("RASPY_NUM_CTX", 8192)
+# Modalita' "thinking" (qwen3 e simili). Disattivata di default: i token di
+# ragionamento non vengono mostrati in chat e su hardware lento costano minuti.
+OLLAMA_THINK = os.environ.get("RASPY_THINK", "0") == "1"
 MAX_HISTORY_MESSAGES = 50
 GATEWAY_TOOL_TIMEOUT_SECONDS = 60.0
 
@@ -238,6 +268,12 @@ class LLMGatewayService:
         self._pending_tool_calls: dict[str, asyncio.Future[ToolResultEvent]] = {}
         self.current_model: str | None = model
         self._client = httpx.AsyncClient(timeout=OLLAMA_HTTP_TIMEOUT, trust_env=False)
+        # Le conversazioni girano in task separati: se run() le attendesse
+        # direttamente, il ciclo non potrebbe consegnare i ToolResultEvent ai
+        # Future pendenti e ogni tool call scadrebbe dopo
+        # GATEWAY_TOOL_TIMEOUT_SECONDS (deadlock). Il lock le serializza.
+        self._conversation_lock = asyncio.Lock()
+        self._conversation_tasks: set[asyncio.Task[None]] = set()
 
     def _save_session(self) -> None:
         try:
@@ -250,7 +286,12 @@ class LLMGatewayService:
             while True:
                 event = await self._queue.get()
                 try:
-                    await self._handle_event(event)
+                    if isinstance(event, UserMessageEvent):
+                        task = asyncio.create_task(self._run_conversation(event))
+                        self._conversation_tasks.add(task)
+                        task.add_done_callback(self._conversation_tasks.discard)
+                    else:
+                        await self._handle_event(event)
                 except Exception as exc:
                     await self._bus.publish(
                         StatusEvent(text=f"Errore gestione evento gateway: {exc}", level="error")
@@ -258,8 +299,20 @@ class LLMGatewayService:
                 finally:
                     self._queue.task_done()
         finally:
+            for task in list(self._conversation_tasks):
+                task.cancel()
+            await asyncio.gather(*self._conversation_tasks, return_exceptions=True)
             self._save_session()
             await self._client.aclose()
+
+    async def _run_conversation(self, event: UserMessageEvent) -> None:
+        async with self._conversation_lock:
+            try:
+                await self._handle_event(event)
+            except Exception as exc:
+                await self._bus.publish(
+                    StatusEvent(text=f"Errore gestione evento gateway: {exc}", level="error")
+                )
 
     async def _handle_event(self, event: Any) -> None:
         if isinstance(event, ModelSelectedEvent):
@@ -563,7 +616,10 @@ class LLMGatewayService:
                 "messages": self.history,
                 "tools": self.tool_schemas,
                 "stream": True,
+                "think": OLLAMA_THINK,
+                "options": {"num_ctx": OLLAMA_NUM_CTX},
             }
+            thinking_notified = False
             assistant_content = ""
             tool_calls: list[dict[str, Any]] = []
 
@@ -577,6 +633,11 @@ class LLMGatewayService:
                             continue
                         chunk = json.loads(line)
                         message = chunk.get("message", {})
+                        if message.get("thinking") and not thinking_notified:
+                            thinking_notified = True
+                            await self._bus.publish(
+                                StatusEvent(text="Il modello sta ragionando...", level="info")
+                            )
                         token = message.get("content", "")
                         if token:
                             assistant_content += token

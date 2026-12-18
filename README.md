@@ -171,6 +171,9 @@ Comandi principali da dentro la TUI:
 | --- | --- | --- |
 | `RASPY_PI_IP` | `10.42.0.2` | IP di default per il routing verso Ollama (sovrascrivibile da UI) |
 | `RASPY_MODEL` | `None` | Modello di avvio (se assente, la TUI ti inviterà a selezionarlo con `Ctrl+S`) |
+| `RASPY_OLLAMA_TIMEOUT` | `900` | Secondi di attesa massima dello stream Ollama (su CPU il prompt con i tool puo' richiedere minuti) |
+| `RASPY_NUM_CTX` | `8192` | Finestra di contesto richiesta a Ollama (`num_ctx`) |
+| `RASPY_THINK` | `0` | `1` per abilitare la modalita' di ragionamento (qwen3 ecc.) |
 
 Con `pipx`, le variabili d'ambiente si passano normalmente prima del comando:
 
