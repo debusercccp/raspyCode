@@ -291,6 +291,10 @@ class RaspyCodeApp(App):
         }.get(path.suffix.lower(), "text")
         # I backtick nel contenuto non richiedono escaping: il fenced block
         # usa quattro backtick per restare copiabile anche con ``` interni.
+        # Se il codice e' gia' visibile nella risposta appena mostrata (file
+        # salvato automaticamente dal blocco di codice), non lo si ripete.
+        if content.strip() and content.strip() in self._last_response:
+            return Markdown(f"**Creato:** `{relative}`")
         fence = "````"
         return Markdown(
             f"**Creato:** `{relative}`\n\n"

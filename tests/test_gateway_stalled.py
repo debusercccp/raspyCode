@@ -24,3 +24,12 @@ def test_long_explanation_without_colon_is_not_stalled():
 
 def test_bold_colon_intro_is_stalled():
     assert G._looks_like_stalled_answer("fammi un gioco", "**Salvataggio dello script nel workspace:**")
+
+
+def test_find_filename_from_assistant_prose():
+    reply = "Salva il codice in un file, ad esempio `car_tui.py`.\n```python\nopen('x.txt')\n```"
+    assert G._find_filename(G._strip_code_blocks(reply), "py") == "car_tui.py"
+
+
+def test_find_filename_respects_extension():
+    assert G._find_filename("installa da requirements.txt poi lancia gioco.py", "py") == "gioco.py"

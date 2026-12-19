@@ -578,6 +578,25 @@ class LLMGatewayService:
         text = assistant_content.strip()
         return not text or text.rstrip("*").rstrip().endswith(":")
 
+    _FILENAME_RE = re.compile(
+        r"(?:^|[\s`'\"(])([A-Za-z0-9_-][A-Za-z0-9_.-]*\.(py|sh|bash|js|ts|json|yaml|yml|txt|md))\b",
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def _find_filename(cls, text: str, ext: str | None = None) -> str | None:
+        """Primo nome di file citato nel testo (es. 'salvalo in `car_tui.py`').
+        Con ext si accettano solo nomi con quell'estensione, cosi' un
+        'requirements.txt' citato nella prosa non diventa il nome dello script."""
+        for match in cls._FILENAME_RE.finditer(text):
+            if ext is None or match.group(2).lower() == ext:
+                return match.group(1)
+        return None
+
+    @staticmethod
+    def _strip_code_blocks(text: str) -> str:
+        return re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+
     async def _auto_save_script(self, user_request: str, assistant_content: str, tool_calls: list[dict[str, Any]]) -> None:
         """Fallback: salva automaticamente uno script/gioco anche se il modello
         non usa file_write.
@@ -606,17 +625,12 @@ class LLMGatewayService:
         if not content:
             return
 
-        filename_match = re.search(
-            r"(?:^|\s)([A-Za-z0-9_.-]+\.(?:py|sh|bash|js|ts|json|yaml|yml|txt|md))\b",
-            user_request,
-            re.IGNORECASE,
+        ext = self._guess_extension(lang, content)
+        filename = (
+            self._find_filename(user_request)
+            or self._find_filename(self._strip_code_blocks(assistant_content), ext)
+            or f"{self._guess_filename_slug(user_request)}.{ext}"
         )
-        if filename_match:
-            filename = filename_match.group(1)
-        else:
-            ext = self._guess_extension(lang, content)
-            slug = self._guess_filename_slug(user_request)
-            filename = f"{slug}.{ext}"
 
         output, is_error = await write_file({"args": [filename, content]})
         await self._bus.publish(
