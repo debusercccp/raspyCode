@@ -29,7 +29,7 @@ from ..core.events import (
     UserMessageEvent,
 )
 from ..tools import build_default_registry
-from ..tools.file import write_file
+from ..tools.file import coerce_args, write_file
 from .session_service import save_session
 
 SYSTEM_PROMPT = (
@@ -244,6 +244,32 @@ def _pseudo_tool_call_name_and_args(data: dict[str, Any]) -> tuple[str, dict[str
     return name, arguments
 
 
+_PSEUDO_NAME_RE = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_]+)"')
+_PSEUDO_ARGS_RE = re.compile(r'"args"\s*:\s*(\[.*\])', re.DOTALL)
+
+
+def _looks_like_pseudo_tool_call(text: str) -> bool:
+    return bool(_PSEUDO_NAME_RE.search(text)) and bool(
+        re.search(r'"(?:arguments|parameters|args)"\s*:', text)
+    )
+
+
+def _lenient_pseudo_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    """Tool call scritta a testo ma con JSON non valido (tipicamente una
+    virgoletta non escapata dentro il codice). Si recuperano a mano il nome
+    del tool e la lista 'args', che coerce_args sa poi ricostruire anche
+    quando non e' JSON valido."""
+    name_match = _PSEUDO_NAME_RE.search(text)
+    args_match = _PSEUDO_ARGS_RE.search(text, name_match.end()) if name_match else None
+    if name_match is None or args_match is None:
+        return None
+    try:
+        args = coerce_args({"args": args_match.group(1)})
+    except ValueError:
+        return None
+    return name_match.group(1), {"args": args}
+
+
 class LLMGatewayService:
     def __init__(
         self,
@@ -453,6 +479,11 @@ class LLMGatewayService:
         ]
         if not candidates:
             return None
+        # Una tool call scritta come JSON in un fence non e' il programma:
+        # salvarla darebbe uno 'script.json' con dentro la chiamata stessa.
+        candidates = [c for c in candidates if not _looks_like_pseudo_tool_call(c[1])]
+        if not candidates:
+            return None
         real_code = [c for c in candidates if not cls._is_installer_only_block(c[1])]
         pool = real_code or candidates
         return max(pool, key=lambda c: len(c[1]))
@@ -514,9 +545,9 @@ class LLMGatewayService:
         che e' esattamente il modo in cui prima si generavano script/tetris.py
         corrotti (tutto su una riga, con backslash-n visibili col cat)."""
         data = _extract_json_object(assistant_content)
-        if data is None:
-            return False
-        parsed = _pseudo_tool_call_name_and_args(data)
+        parsed = _pseudo_tool_call_name_and_args(data) if data is not None else None
+        if parsed is None:
+            parsed = _lenient_pseudo_tool_call(assistant_content)
         if parsed is None:
             return False
         name, arguments = parsed

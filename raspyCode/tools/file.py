@@ -95,7 +95,7 @@ def _unescape_flat_content(content: str) -> str:
     """Se il contenuto non ha newline reali ma contiene sequenze '\\n'
     letterali, il modello ha fatto doppio escape: le si riconverte, cosi'
     il file non finisce scritto tutto su una riga."""
-    if "\n" in content or "\\n" not in content:
+    if "\n" in content.strip() or "\\n" not in content:
         return content
     return content.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
 

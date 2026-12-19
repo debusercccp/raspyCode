@@ -33,3 +33,26 @@ def test_find_filename_from_assistant_prose():
 
 def test_find_filename_respects_extension():
     assert G._find_filename("installa da requirements.txt poi lancia gioco.py", "py") == "gioco.py"
+
+
+BROKEN_JSON_CALL = (
+    '```json\n{\n  "name": "file_write",\n  "arguments": {\n    "args": [\n'
+    '      "bayes.rs",\n'
+    '      "fn main() {\\n    println!(\\"A: {}", 1);\\n}"\n'
+    "    ]\n  }\n}\n```"
+)
+
+
+def test_lenient_pseudo_tool_call_recovers_invalid_json():
+    from raspyCode.services.llm_gateway_service import _lenient_pseudo_tool_call
+    from raspyCode.tools.file import _unescape_flat_content
+
+    name, arguments = _lenient_pseudo_tool_call(BROKEN_JSON_CALL)
+    assert name == "file_write"
+    path, content = arguments["args"]
+    assert path == "bayes.rs"
+    assert _unescape_flat_content(content) == 'fn main() {\n    println!("A: {}", 1);\n}\n'
+
+
+def test_pseudo_tool_call_block_is_not_auto_saved():
+    assert G._pick_code_block(BROKEN_JSON_CALL) is None
